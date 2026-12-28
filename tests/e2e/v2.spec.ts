@@ -66,6 +66,7 @@ test('공지 붙여넣기 → 분석 → 확인 필요 → 확인 → 보드·�
   await page.goto('./#/notices/new');
   await page.getByLabel('공지 내용').fill(`${mm}월 ${dd}일 숲 체험이 있습니다. 개인 물통과 여벌옷을 보내주세요. 이날은 오후 1시에 조기 하원합니다.`);
   await page.getByRole('button', { name: '분석하기' }).click();
+  await expect(page.getByTestId('name-check')).toContainText('다른 아이나 보호자 이름');
   await expect(page.getByLabel('행사 날짜')).toHaveValue(tomorrow);
   await expect(page.getByLabel('준비물 1 내용')).toHaveValue('물통');
   await expect(page.getByLabel('하원 시간 변경 시각')).toHaveValue('13:00');
@@ -159,4 +160,14 @@ test('공지톡 내보내기 파일 가져오기: 미리보기 → 가져오기 
   await page.goto('./#/notices/import');
   await page.getByLabel('내보내기 파일').setInputFiles(file);
   await expect(page.getByRole('region', { name: '가져오기 미리보기' })).toContainText('이미 있음 1건');
+});
+
+test('설정에 저장·삭제 안내가 있고, 루프백 로그인에는 평문 접속 경고를 띄우지 않는다', async ({ page }, info) => {
+  test.skip(info.project.name !== 'desktop-1024', '한 뷰포트에서만 실행');
+  await page.goto('./#/login');
+  await expect(page.getByTestId('server-ok')).toBeVisible();
+  await expect(page.getByTestId('plain-http')).toHaveCount(0);
+  await enter(page);
+  await page.goto('./#/settings');
+  await expect(page.getByRole('heading', { name: '🗂️ 저장하는 정보와 지우는 방법' })).toBeVisible();
 });

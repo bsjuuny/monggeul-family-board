@@ -117,7 +117,7 @@ function WeatherKey({ s }: { s: Settings }) {
       <p className="muted">공공데이터포털에서 '기상청_단기예보 조회서비스'를 활용 신청하고 받은 일반 인증키(Decoding)를 넣어 주세요. 무료예요. 저장한 키는 태블릿 안에만 있고 다시 보여 주지 않아요.</p>
       {s.weatherKeySource === 'env' && <p className="muted">지금은 서버 환경변수의 키를 쓰고 있어요.</p>}
       {s.weatherKeySource === 'env' ? null : !isOwner ? <p className="muted">키는 owner 계정만 넣을 수 있어요.</p> : !onTablet ? (
-        <p className="muted" data-testid="weather-key-local-only">키가 Wi-Fi로 오가지 않도록 <strong>태블릿에서 직접</strong> 브라우저로 <code>http://127.0.0.1:8787</code> 을 열고 owner로 로그인해 이 칸에 넣어 주세요.
+        <p className="muted" data-testid="weather-key-local-only">키가 Wi-Fi로 오가지 않도록 <strong>태블릿에서 직접</strong> 브라우저로 <code>{window.location.protocol}//127.0.0.1:8787</code> 을 열고 owner로 로그인해 이 칸에 넣어 주세요.
           (또는 Termux에서 <code>python tablet_server/app.py --set-weather-key</code>)</p>
       ) : (
         <>
@@ -366,7 +366,7 @@ function RadioSection({ s }: { s: Settings }) {
         <p className="muted">radio-cast 에 정해 둔 비밀번호(아이폰 단축어에 넣은 것과 같은 값)를 넣어 주세요. 넣으면 라디오 서버에 한 번 물어보고 맞을 때만 저장해요. 저장한 비밀번호는 태블릿 안에만 있고 다시 보여 주지 않아요.</p>
         {s.radioKeySource === 'env' ? <p className="muted">지금은 서버 환경변수의 비밀번호를 쓰고 있어요.</p>
           : !isOwner ? <p className="muted">비밀번호는 owner 계정만 넣을 수 있어요.</p>
-            : !onTablet ? <p className="muted">비밀번호가 Wi-Fi로 오가지 않도록 <strong>태블릿에서 직접</strong> <code>http://127.0.0.1:8787</code> 을 열어 넣어 주세요.</p>
+            : !onTablet ? <p className="muted">비밀번호가 Wi-Fi로 오가지 않도록 <strong>태블릿에서 직접</strong> <code>{window.location.protocol}//127.0.0.1:8787</code> 을 열어 넣어 주세요.</p>
               : !r.baseUrl ? <p className="muted">먼저 라디오 서버 주소를 저장해 주세요.</p>
                 : (
                   <>

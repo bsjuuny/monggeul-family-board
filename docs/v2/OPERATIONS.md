@@ -75,8 +75,28 @@ JSON 백업(설정 → 서버와 백업, owner) 범위
 - 들어감: 가족 문서(일정·할 일·습관·구성원), v2 표 `settings`, `notices`(요약만), `prep_items`, `commute_exceptions`, `notice_events`, `pickups`
 - 안 들어감: 공지 원문(개인정보), 공지 수정 이력, TV 기기·연결 코드, 로그인 계정·세션, 날씨 캐시, 수집 기록
 - 복원하면 가족 문서와 **백업 파일에 들어 있는 v2 표**를 백업 시점으로 바꾼다(파일에 없는 표는 그대로 둔다). 복원 직전 DB 파일 전체를 `backups/pre-restore-<시각>.sqlite3`로 자동 저장한다(최근 10개).
-- 계정·TV 연결까지 통째로 옮기거나 되돌리려면 DB 파일을 복사한다:
-  `sqlite3 ~/monggeul-family-board-data/family.sqlite3 ".backup '/sdcard/Download/family-$(date +%F).sqlite3'"` (Termux `pkg install sqlite`, 저장소 권한 `termux-setup-storage` 필요)
+- 계정·TV 연결까지 통째로 옮기거나 되돌리려면 DB를 **암호화해서** 백업한다(Termux `pkg install gnupg`):
+  `sh scripts/backup-encrypted.sh`
+  - DB에는 비밀번호 해시·공지 요약·가족 일정이 평문으로 들어 있다. `/sdcard/Download/` 같은 공용 저장소에 평문 사본을 두지 않는다(다른 앱·USB·사진 동기화 앱이 읽을 수 있다). 예전 안내대로 만든 `family-*.sqlite3` 사본이 남아 있으면 지운다.
+  - 태블릿이 고장 나면 태블릿 안의 백업도 잃는다. `~/monggeul-family-board-data/encrypted-backups/` 의 `.gpg` 파일을 주기적으로 NAS 등 다른 기기로 옮긴다(암호화본만 옮긴다). 암호를 잊으면 복원할 수 없다.
+  - 복원: 서버를 끄고 `gpg -d -o restore.sqlite3 <파일>.gpg` → `python tablet_server/app.py --restore-db restore.sqlite3` → `rm restore.sqlite3`
+
+## 4-1. 삭제와 보유 기간
+
+- 공지를 지우면 제목·요약·원문·기록의 요약·여기서 만든 준비물/등하원 변경을 DB에서 없앤다. 같은 공지가 다시 저장되지 않도록 출처 ID와 내용 해시만 남긴다.
+- 지우기 전에 만든 JSON 백업·DB 백업 파일에는 내용이 남는다. 그 백업을 복원하면 지운 공지가 다시 나타난다.
+- 예전 버전에서 지운 공지, 오래된 작업 기록(접속 IP 포함), 오래된 백업은 `python tablet_server/tools/purge_deleted.py` 로 건수를 확인한 뒤 `--apply` 로 지운다(`--notice-days`, `--backup-days`, `--audit-days`).
+- `--backup-days` 는 기간이 지났어도 가장 새 백업 1개를 남긴다. `--apply` 없이 실행하면 지울 파일과 남길 파일 이름이 나온다.
+- `--notice-days` 는 캘린더 일정과 연결된 공지를 건너뛰고 건수를 알려 준다. 화면에서 연결을 먼저 정리한다.
+- 예전에 지우거나 고친 내용이 DB 빈 공간에 남아 있을 수 있다. 서버와 자동 재시작 루프를 끄고 `--apply --vacuum` 을 한 번 실행한다(서버가 켜져 있으면 거부한다).
+
+## 4-2. 접속 제한 (선택)
+
+- 손님 기기와 망을 나눈다(공유기 게스트 Wi-Fi). 기본 접속은 평문 HTTP라 같은 망에서 내용을 볼 수 있다.
+- `MGFB_ALLOW_CIDR=192.168.0.0/24` (또는 `--allow-cidr`): 적은 대역과 태블릿 자신만 접속할 수 있다. 비우면 사설 IP 전체(기존 동작). 잘못 적으면 서버가 시작하지 않는다.
+- HTTPS: `MGFB_TLS_CERT`·`MGFB_TLS_KEY`(PEM)를 함께 주면 HTTPS로 연다. 기기마다 인증서를 신뢰해야 하고, 켜면 주소가 `https://` 로 바뀌며 다시 로그인해야 한다. TV 브라우저에서 되는지 먼저 확인한다.
+- Termux:Boot 로 띄우면 `~/.termux/boot/monggeul-board` 는 저장소 파일의 사본이다. 위 설정은 그 사본에 `export` 줄(또는 옵션)로 넣어야 적용된다.
+- 반영할 때는 `git merge` → `npx vite build` → 서버 재시작을 이어서 한다. 화면만 먼저 바뀌면 안내 문구(지운 내용은 되살릴 수 없음)가 실제 동작보다 앞선다.
 
 ## 5. 태블릿 서버 vs 미니PC 서버 비교
 

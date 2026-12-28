@@ -221,6 +221,7 @@ export function NoticeNewPage() {
           <h2>분석 결과 확인</h2>
           <p className="muted">틀린 곳은 고친 뒤 저장해 주세요. 시간 변경·휴원·제출·납부·애매한 날짜가 있으면 저장 후에도 '확인 필요'로 남아요.</p>
           <DigestEditor value={draft.digest} onChange={(digest) => setDraft({ ...draft, digest })} />
+          <p className="muted" data-testid="name-check">저장하기 전에 다른 아이나 보호자 이름이 남아 있는지 확인해 주세요. 호칭 없이 적힌 이름은 자동으로 가리지 못해요(설정의 '가릴 이름'에 넣으면 ○○로 바뀌어요).</p>
           <button type="button" className="btn" disabled={save.isPending || !draft.digest.title.trim()} onClick={() => save.mutate()}>{save.isPending ? '저장 중…' : '저장'}</button>
         </section>
       )}
@@ -334,7 +335,7 @@ export function NoticeDetailPage() {
           <ul className="list">{history.map((h, i) => <li key={i}>{new Date(h.at).toLocaleString('ko-KR')} · {h.actor} · {({ create: '저장', edit: '수정', edit_before: '수정 전', confirmed: '확인', dismissed: '숨김', delete: '삭제', analyzed: '분석', source_update: '원본 갱신', source_changed: '원본 바뀜(보호자 수정 유지)' } as Record<string, string>)[h.action] ?? h.action}</li>)}</ul>
         </section>
       )}
-      {confirmDelete && <ConfirmDialog title="공지를 지울까요?" message="공지와 여기서 만든 준비물·등하원 변경이 보드에서 사라져요. 이 공지로 캘린더에 넣은 일정도 지워요(캘린더에서 직접 고친 일정은 남겨요)." confirmLabel="지우기" danger busy={act.isPending}
+      {confirmDelete && <ConfirmDialog title="공지를 지울까요?" message="공지 내용과 여기서 만든 준비물·등하원 변경을 지워요. 되살릴 수 없어요. 이 공지로 캘린더에 넣은 일정도 지워요(캘린더에서 직접 고친 일정은 남겨요)." confirmLabel="지우기" danger busy={act.isPending}
         onConfirm={() => act.mutate('delete')} onClose={() => setConfirmDelete(false)} />}
     </div>
   );
@@ -455,6 +456,7 @@ export function NoticeImportPage() {
               <span>{r.title ?? r.error}{r.status !== 'invalid' && digest?.eventDate && <small className="muted">{digest.eventDate}{digest.eventTime ? ` ${digest.eventTime}` : ''}</small>}</span>
             </li>;
           })}</ul>
+          {!done && <p className="muted" data-testid="name-check">가져오기 전에 다른 아이나 보호자 이름이 남아 있는지 확인해 주세요. 호칭 없는 이름은 설정의 '가릴 이름'에 넣어야 ○○로 바뀌어요.</p>}
           <div className="notice-import-actions">
             {done ? <Link className="btn secondary" to="/notices">가져온 공지 보기</Link> : <button type="button" className="btn" disabled={commit.isPending || !(result.summary.new ?? 0)} onClick={() => commit.mutate()}>{commit.isPending ? '가져오는 중…' : `${result.summary.new ?? 0}건 가져오기`}</button>}
           </div>

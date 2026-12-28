@@ -23,6 +23,7 @@ import re
 import secrets
 import socket
 import sqlite3
+import ssl
 import sys
 import threading
 import time
@@ -111,6 +112,9 @@ class Config:
     allow_remote_key_entry: bool = False  # 테스트 전용: 루프백이 아닌 곳에서도 키 입력 허용
     weather_fetcher: Optional[Callable[[str], Any]] = None
     radio_fetcher: Optional[Callable[..., Any]] = None  # 테스트용 가짜 radio-cast
+    allow_networks: Tuple[Any, ...] = ()  # 비어 있으면 사설 IP 전체, 있으면 이 대역(과 루프백)만
+    tls_cert: Optional[str] = None  # 인증서·키를 함께 주면 HTTPS 로 연다(기본은 HTTP)
+    tls_key: Optional[str] = None
 
 
 class ApiError(Exception):
@@ -181,6 +185,7 @@ def connect(db_path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA secure_delete=ON")  # 지운 내용이 DB 파일 빈 공간에 남지 않게
     return conn
 
 
@@ -308,6 +313,24 @@ def _is_lan_host(host: str) -> bool:
     return ip.is_loopback or ip.is_private or ip.is_link_local
 
 
+def parse_allow_networks(value: Optional[str]) -> Tuple[Any, ...]:
+    """'192.168.0.0/24,192.168.1.10' 형식. 잘못 적으면 ValueError(조용히 모두 허용하지 않는다)."""
+    return tuple(ipaddress.ip_network(v.strip(), strict=False) for v in (value or "").split(",") if v.strip())
+
+
+def _client_allowed(client_ip: str, networks: Tuple[Any, ...]) -> bool:
+    if not _is_lan_host(client_ip):
+        return False
+    if not networks:
+        return True
+    try:
+        ip = ipaddress.ip_address(client_ip)
+    except ValueError:
+        return False
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return ip.is_loopback or any(ip in n for n in networks)
+
+
 def _split_host(host_header: str) -> str:
     h = host_header.strip()
     if h.startswith("["):
@@ -328,7 +351,16 @@ class FamilyServer(ThreadingHTTPServer):
         self.radio = radio.RadioClient(data_dir, config.radio_fetcher)
         self.adapter = kidsnote.adapter_from_spec(config.notice_source)
         self.analyzer = config.analyzer or NodeAnalyzer()
+        context = None
+        if config.tls_cert or config.tls_key:
+            if not (config.tls_cert and config.tls_key):
+                raise ValueError("TLS는 인증서와 키를 함께 지정해야 해요.")
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(config.tls_cert, config.tls_key)
+        self.tls = context is not None
         super().__init__(address, Handler)
+        if context:  # 핸드셰이크는 요청 스레드에서 한다(느린 기기가 접속 대기를 막지 않게)
+            self.socket = context.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -367,10 +399,13 @@ class Handler(BaseHTTPRequestHandler):
         self._handle("OPTIONS")
 
     # ───── 공통 ─────
+    def _local_url(self) -> str:
+        return "https://127.0.0.1:8787" if self.server.tls else "http://127.0.0.1:8787"
+
     def _handle(self, method: str) -> None:
         self._extra_headers: List[Tuple[str, str]] = []
         try:
-            if not _is_lan_host(self.client_address[0]):
+            if not _client_allowed(self.client_address[0], self.server.config.allow_networks):
                 raise ApiError(403, "LAN_ONLY", "같은 Wi-Fi의 기기에서만 접속할 수 있어요.")
             self._check_body_size()
             parts = urlsplit(self.path)
@@ -470,12 +505,14 @@ class Handler(BaseHTTPRequestHandler):
 
     # ───── 쿠키 / 세션 ─────
     def _cookie_header(self, token: str, max_age: int) -> Tuple[str, str]:
-        # HTTP 서버이므로 Secure를 붙이지 않는다.
+        # HTTP 로 열 때는 Secure 를 붙이지 않는다(붙이면 브라우저가 쿠키를 버린다).
         extra = "" if max_age > 0 else "; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+        extra += "; Secure" if self.server.tls else ""
         return ("Set-Cookie", f"{COOKIE_NAME}={token}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict{extra}")
 
     def _device_cookie_header(self, token: str, max_age: int) -> Tuple[str, str]:
         extra = "" if max_age > 0 else "; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+        extra += "; Secure" if self.server.tls else ""
         return ("Set-Cookie", f"{DEVICE_COOKIE_NAME}={token}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict{extra}")
 
     def _token(self, name: str = COOKIE_NAME) -> Optional[str]:
@@ -607,7 +644,7 @@ class Handler(BaseHTTPRequestHandler):
         if p["user"]["role"] != "owner":
             raise ApiError(403, "FORBIDDEN", "기상청 키는 owner만 넣을 수 있어요.")
         if not key_entry_allowed(self.client_address[0], self.server.config):
-            raise ApiError(403, "LOCAL_ONLY", "키가 Wi-Fi로 오가지 않도록 태블릿에서 직접 http://127.0.0.1:8787 을 열어 넣어 주세요.")
+            raise ApiError(403, "LOCAL_ONLY", f"키가 Wi-Fi로 오가지 않도록 태블릿에서 직접 {self._local_url()} 을 열어 넣어 주세요.")
         if key_source(self.server.config.db_path.parent) == "env":
             raise ApiError(409, "KEY_FROM_ENV", "지금은 서버 환경변수(MGFB_KMA_KEY)의 키를 쓰고 있어요. 환경변수를 지운 뒤 다시 넣어 주세요.")
         body = self._read_json()
@@ -648,7 +685,7 @@ class Handler(BaseHTTPRequestHandler):
         if p["user"]["role"] != "owner":
             raise ApiError(403, "FORBIDDEN", "라디오 비밀번호는 owner만 넣을 수 있어요.")
         if not key_entry_allowed(self.client_address[0], self.server.config):
-            raise ApiError(403, "LOCAL_ONLY", "비밀번호가 Wi-Fi로 오가지 않도록 태블릿에서 직접 http://127.0.0.1:8787 을 열어 넣어 주세요.")
+            raise ApiError(403, "LOCAL_ONLY", f"비밀번호가 Wi-Fi로 오가지 않도록 태블릿에서 직접 {self._local_url()} 을 열어 넣어 주세요.")
         if radio.key_source(self.server.config.db_path.parent) == "env":
             raise ApiError(409, "KEY_FROM_ENV", "지금은 서버 환경변수(MGFB_RADIO_KEY)의 비밀번호를 쓰고 있어요.")
         body = self._read_json()
@@ -1270,6 +1307,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--set-weather-key", action="store_true", help="기상청(공공데이터포털) 서비스 키를 저장한다(getpass로 입력)")
     ap.add_argument("--notice-source", default=os.environ.get("MGFB_NOTICE_SOURCE"),
                     help="개발·QA 전용: mock:<JSON 파일> 이면 모의 공지 수집을 쓴다")
+    ap.add_argument("--allow-cidr", default=os.environ.get("MGFB_ALLOW_CIDR"),
+                    help="접속을 허용할 집 안 대역(쉼표 구분). 비우면 사설 IP 전체. 루프백은 항상 허용")
+    ap.add_argument("--tls-cert", default=os.environ.get("MGFB_TLS_CERT"), help="HTTPS 인증서(PEM). --tls-key 와 함께")
+    ap.add_argument("--tls-key", default=os.environ.get("MGFB_TLS_KEY"), help="HTTPS 개인 키(PEM)")
     args = ap.parse_args(argv)
     db_path = Path(args.db).expanduser()
     if args.init_admin:
@@ -1300,9 +1341,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"저장했어요: {path}")
         return 0
 
-    config = Config(db_path=db_path, dist_dir=Path(args.dist).expanduser(), notice_source=args.notice_source)
+    try:
+        networks = parse_allow_networks(args.allow_cidr)
+    except ValueError as e:
+        print(f"--allow-cidr(MGFB_ALLOW_CIDR)를 확인해 주세요: {e}", file=sys.stderr)
+        return 1
+    config = Config(db_path=db_path, dist_dir=Path(args.dist).expanduser(), notice_source=args.notice_source,
+                    allow_networks=networks, tls_cert=args.tls_cert, tls_key=args.tls_key)
     try:
         server = make_server(config, args.host, args.port)
+    except (ValueError, OSError, ssl.SSLError) as e:
+        print(f"서버를 열지 못했어요: {e}", file=sys.stderr)
+        return 1
     except migrations.MigrationError as e:
         print(f"DB 업그레이드 실패: {e}", file=sys.stderr)
         if e.backup:
@@ -1319,10 +1369,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     finally:
         conn.close()
     port = server.server_address[1]
-    print(f"몽글 패밀리보드 서버: http://{args.host}:{port}  (DB: {db_path}, dist: {config.dist_dir})")
+    scheme = "https" if server.tls else "http"
+    print(f"몽글 패밀리보드 서버: {scheme}://{args.host}:{port}  (DB: {db_path}, dist: {config.dist_dir})")
     ip = _lan_ip()
     if ip and args.host in ("0.0.0.0", ""):
-        print(f"같은 Wi-Fi 기기에서는 http://{ip}:{port} 로 접속하세요. 공유기 WAN 포트포워딩은 설정하지 마세요.")
+        print(f"같은 Wi-Fi 기기에서는 {scheme}://{ip}:{port} 로 접속하세요. 공유기 WAN 포트포워딩은 설정하지 마세요.")
     if not has_owner:
         print("owner 계정이 없어요. 먼저: python tablet_server/app.py --init-admin ID", file=sys.stderr)
     try:

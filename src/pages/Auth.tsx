@@ -64,6 +64,7 @@ export function LoginPage() {
   }
 
   const down = status.state === 'down';
+  const plainHttp = window.location.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
   return (
     <div className="center">
       <main className="card auth-card stack" id="main">
@@ -71,6 +72,7 @@ export function LoginPage() {
           <span aria-hidden="true">🫧</span> 몽글 패밀리보드
         </h1>
         <p className="muted">우리 집 태블릿 서버에 로그인해 가족의 일정, 할 일, 아이 습관을 함께 봐요.</p>
+        {plainHttp && <p className="muted" data-testid="plain-http">이 연결은 암호화되지 않아요. 집 안 가족용 Wi-Fi에서만 쓰고, 손님과 함께 쓰는 망에서는 로그인하지 마세요.</p>}
         {status.state === 'checking' && (
           <p className="chip" role="status">
             서버 확인 중…
