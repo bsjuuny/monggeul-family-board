@@ -763,15 +763,32 @@ def confirm_notice(conn: sqlite3.Connection, nid: str, base_version: Any, actor:
     return notice_json(row)
 
 
+DELETED_TITLE = "삭제한 공지"
+
+
+def scrub_notice(conn: sqlite3.Connection, nid: str) -> None:
+    """지운 공지의 내용을 물리적으로 없앤다. 같은 공지를 다시 넣지 않도록 출처 ID·해시만 남긴다. 호출자가 트랜잭션을 연다."""
+    conn.execute("UPDATE notices SET title=?, digest=?, original_text=NULL, edited_by_user=0, confirmed_at=NULL, confirmed_by=NULL WHERE id=?",
+                 (DELETED_TITLE, json.dumps(clean_digest({"title": DELETED_TITLE}), ensure_ascii=False), nid))
+    conn.execute("UPDATE notice_history SET snapshot=NULL WHERE notice_id = ?", (nid,))
+    conn.execute("DELETE FROM prep_items WHERE notice_id = ?", (nid,))
+    conn.execute("DELETE FROM commute_exceptions WHERE notice_id = ?", (nid,))
+    conn.execute("DELETE FROM notice_events WHERE notice_id = ? AND calendar_event_id IS NULL", (nid,))
+    # 캘린더 연결이 남은 행은 연결 정리에 필요하므로 내용만 비운다
+    conn.execute("UPDATE notice_events SET title=?, calendar_snapshot=NULL, deleted_at=COALESCE(deleted_at, ?) WHERE notice_id = ?",
+                 (DELETED_TITLE, now_iso(), nid))
+
+
 def delete_notice(conn: sqlite3.Connection, nid: str, actor: str) -> None:
     with _tx(conn):
-        r = conn.execute("SELECT digest FROM notices WHERE id = ? AND deleted_at IS NULL", (nid,)).fetchone()
+        r = conn.execute("SELECT id FROM notices WHERE id = ? AND deleted_at IS NULL", (nid,)).fetchone()
         if not r:
             raise StoreError(404, "NOT_FOUND", "없는 공지예요.")
         stamp = now_iso()
-        conn.execute("UPDATE notices SET deleted_at=?, original_text=NULL, version=version+1, updated_at=?, updated_by=? WHERE id=?", (stamp, stamp, actor, nid))
-        _hide_derived(conn, nid)
-        _history(conn, nid, actor, "delete", json.loads(r["digest"]))
+        conn.execute("UPDATE notices SET deleted_at=?, version=version+1, updated_at=?, updated_by=? WHERE id=?", (stamp, stamp, actor, nid))
+        scrub_notice(conn, nid)
+        _history(conn, nid, actor, "delete")
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # WAL 에 남은 지우기 전 내용도 비운다(바쁘면 다음 체크포인트 때)
 
 
 def notice_history(conn: sqlite3.Connection, nid: str) -> List[Dict[str, Any]]:
@@ -888,6 +905,8 @@ def update_prep(conn: sqlite3.Connection, pid: str, body: Dict[str, Any], actor:
             sets = ", ".join(f"{k}=?" for k in changes)
             conn.execute(f"UPDATE prep_items SET {sets}, user_edited=1, needs_review=0, updated_at=? WHERE id=?", (*changes.values(), stamp, pid))
         row = conn.execute("SELECT * FROM prep_items WHERE id = ?", (pid,)).fetchone()
+        if row["deleted_at"] and row["notice_id"] is None:  # 직접 만든 항목은 되살릴 일이 없어 바로 없앤다
+            conn.execute("DELETE FROM prep_items WHERE id = ?", (pid,))
     return _prep_json(row)
 
 
@@ -927,6 +946,7 @@ def delete_exception(conn: sqlite3.Connection, eid: str) -> None:
         cur = conn.execute("UPDATE commute_exceptions SET deleted_at=?, user_edited=1 WHERE id=? AND deleted_at IS NULL", (now_iso(), eid))
         if cur.rowcount == 0:
             raise StoreError(404, "NOT_FOUND", "없는 항목이에요.")
+        conn.execute("DELETE FROM commute_exceptions WHERE id = ? AND notice_id IS NULL", (eid,))  # 직접 넣은 것은 바로 없앤다
 
 
 def _minus(t: str, minutes: int) -> str:
